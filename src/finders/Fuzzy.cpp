@@ -4,7 +4,6 @@
 #include <cctype>
 #include <cmath>
 #include <thread>
-#include <unordered_set>
 
 #include <unistd.h>
 
@@ -98,16 +97,17 @@ constexpr float NO_SALIENT_PENALTY = 0.01F;
 constexpr float EXACT_MATCH_SCORE  = 2.0F;
 
 //
-static float tokenBestMatch(std::string_view qt, std::string_view lastQ, const std::unordered_set<std::string_view>& cset, const std::vector<std::string_view>& cTok) {
+static float tokenBestMatch(std::string_view qt, std::string_view lastQ, const std::vector<std::string_view>& cTok) {
     if (qt.empty())
         return 0.F;
-    if (cset.contains(qt))
-        return 1.F;
 
     float best             = 0.F;
     bool  hasExplicitMatch = false; // prefix or substring match
 
     for (auto ct : cTok) {
+        if (ct == qt)
+            return 1.F;
+
         // strong prefix match - especially important for the last token (partial typing)
         if (ct.starts_with(qt)) {
             hasExplicitMatch = true;
@@ -188,19 +188,13 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float fr
     if (query.tokens.empty() || cTok.empty())
         return 0.F;
 
-    std::unordered_set<std::string_view> cset;
-    cset.reserve(cTok.size());
-    for (auto t : cTok) {
-        cset.insert(t);
-    }
-
     std::string_view lastQ   = query.tokens.back();
     std::string_view salient = query.tokens[query.salientIdx];
 
     float            sum      = 0.F;
     float            minMatch = 1.F;
     for (auto qt : query.tokens) {
-        float match = tokenBestMatch(qt, lastQ, cset, cTok);
+        float match = tokenBestMatch(qt, lastQ, cTok);
         sum += match;
         minMatch = std::min(minMatch, match);
     }
@@ -212,7 +206,7 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float fr
     float base = sum / sc<float>(query.tokens.size()); // normalize it
 
     // if salient token doesn't match strongly, kill the score
-    float salientMatch = tokenBestMatch(salient, lastQ, cset, cTok);
+    float salientMatch = tokenBestMatch(salient, lastQ, cTok);
     if (salientMatch < MIN_SALIENT_MATCH)
         base *= NO_SALIENT_PENALTY;
 
