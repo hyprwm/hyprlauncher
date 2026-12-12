@@ -8,7 +8,6 @@
 
 #include <unistd.h>
 
-#include <hyprutils/string/VarList2.hpp>
 #include <hyprutils/string/String.hpp>
 
 using namespace Hyprutils::String;
@@ -175,21 +174,16 @@ struct SQuery {
     size_t                        salientIdx = 0;
 };
 
-static float scoreCandidate(const SQuery& query, std::string_view cand, float freq) {
+// cTok is a scratch buffer, reused between calls to avoid allocations
+static float scoreCandidate(const SQuery& query, std::string_view cand, float freq, std::vector<std::string_view>& cTok) {
     const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, freq)));
 
     // exact matches occupy a reserved band above any achievable fuzzy score, so a popular
     // partial match can never outrank them; popularity only orders matches within a band
-    if (query.trimmed == trim(std::string{cand}))
+    if (query.trimmed == trim(cand))
         return EXACT_MATCH_SCORE + popFactor;
 
-    CVarList2                     cTokens(std::string{cand}, 0, 's', true, false);
-
-    std::vector<std::string_view> cTok;
-    cTok.reserve(cTokens.size());
-    for (const auto& c : cTokens) {
-        cTok.emplace_back(c);
-    }
+    splitTokens(cand, cTok);
 
     if (query.tokens.empty() || cTok.empty())
         return 0.F;
@@ -235,12 +229,14 @@ struct SScoreData {
 };
 
 static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFinderResult>>& in, const SQuery& query, size_t start, size_t end) {
+    std::vector<std::string_view> cTok;
+
     for (size_t i = start; i < end; ++i) {
         auto& ref = scores[i];
 
         float bestScore = 0.F;
         for (auto const& candidate : in[i]->fuzzables()) {
-            auto score = scoreCandidate(query, candidate, in[i]->frequency());
+            auto score = scoreCandidate(query, candidate, in[i]->frequency(), cTok);
             bestScore  = std::max(score, bestScore);
         }
         ref.score = bestScore;
