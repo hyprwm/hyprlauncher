@@ -1,5 +1,6 @@
 #include "Fuzzy.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <thread>
 #include <unordered_set>
@@ -18,11 +19,28 @@ static float jaroWinkler(const std::string_view& query, const std::string_view& 
     if (!LENGTH_A && !LENGTH_B)
         return 0;
 
-    const auto        MATCH_DISTANCE = LENGTH_A == 1 && LENGTH_B == 1 ? 0 : ((std::max(LENGTH_A, LENGTH_B) / 2) - 1);
+    const auto MATCH_DISTANCE = LENGTH_A == 1 && LENGTH_B == 1 ? 0 : ((std::max(LENGTH_A, LENGTH_B) / 2) - 1);
 
-    std::vector<bool> matchesA, matchesB;
-    matchesA.resize(LENGTH_A);
-    matchesB.resize(LENGTH_B);
+    // avoid heap allocations for the common case, this is called very often
+    constexpr size_t                  SMALL_LENGTH = 128;
+    std::array<uint8_t, SMALL_LENGTH> smallA, smallB;
+    std::vector<uint8_t>              bigA, bigB;
+    uint8_t*                          matchesA = smallA.data();
+    uint8_t*                          matchesB = smallB.data();
+
+    if (LENGTH_A > SMALL_LENGTH) {
+        bigA.resize(LENGTH_A);
+        matchesA = bigA.data();
+    }
+
+    if (LENGTH_B > SMALL_LENGTH) {
+        bigB.resize(LENGTH_B);
+        matchesB = bigB.data();
+    }
+
+    std::fill_n(matchesA, LENGTH_A, 0);
+    std::fill_n(matchesB, LENGTH_B, 0);
+
     size_t matches = 0;
     for (size_t i = 0; i < LENGTH_A; ++i) {
         const size_t start = (i > MATCH_DISTANCE ? i - MATCH_DISTANCE : 0);
@@ -46,7 +64,7 @@ static float jaroWinkler(const std::string_view& query, const std::string_view& 
         if (!matchesA[i])
             continue;
 
-        while (k < matchesB.size() && !matchesB[k]) {
+        while (k < LENGTH_B && !matchesB[k]) {
             ++k;
         }
 
