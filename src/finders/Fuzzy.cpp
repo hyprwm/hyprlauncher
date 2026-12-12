@@ -215,18 +215,11 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float po
     return base * lenFactor * popFactor;
 }
 
-struct SScoreData {
-    float             score = 0.F;
-    SP<IFinderResult> result;
-    size_t            idx = 0;
-};
-
-static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFinderResult>>& in, const SQuery& query, size_t start, size_t end) {
+// scores[i] is the score of in[i]
+static void workerFn(std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, const SQuery& query, size_t start, size_t end) {
     std::vector<std::string_view> cTok;
 
     for (size_t i = start; i < end; ++i) {
-        auto&       ref = scores[i];
-
         const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, sc<float>(in[i]->frequency()))));
 
         float       bestScore = 0.F;
@@ -234,34 +227,31 @@ static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFind
             auto score = scoreCandidate(query, candidate, popFactor, cTok);
             bestScore  = std::max(score, bestScore);
         }
-        ref.score = bestScore;
-
-        ref.result = in[i];
-        ref.idx    = i;
+        scores[i] = bestScore;
     }
 }
 
-static std::vector<SP<IFinderResult>> getBestResultsStable(std::vector<SScoreData>& data, size_t n) {
+static std::vector<SP<IFinderResult>> getBestResultsStable(std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, size_t n) {
     std::vector<SP<IFinderResult>> resVec;
-    resVec.resize(std::min(data.size(), n));
+    resVec.resize(std::min(scores.size(), n));
 
-    static auto getBestResult = [](std::vector<SScoreData>& data) -> typename std::vector<SScoreData>::iterator {
-        typename std::vector<SScoreData>::iterator result    = data.begin();
-        float                                      bestScore = -1.F;
-        for (auto it = data.begin(); it != data.end(); ++it) {
-            if (it->score > bestScore && it->score >= 0.F) {
-                bestScore = it->score;
-                result    = it;
+    static auto getBestResult = [](std::vector<float>& scores) -> size_t {
+        size_t result    = 0;
+        float  bestScore = -1.F;
+        for (size_t i = 0; i < scores.size(); ++i) {
+            if (scores[i] > bestScore && scores[i] >= 0.F) {
+                bestScore = scores[i];
+                result    = i;
             }
         }
 
         return result;
     };
 
-    for (size_t i = 0; i < std::min(data.size(), n); ++i) {
-        auto it   = getBestResult(data);
-        it->score = -1.F; // reset, don't get it again
-        resVec[i] = it->result;
+    for (size_t i = 0; i < std::min(scores.size(), n); ++i) {
+        const auto idx = getBestResult(scores);
+        scores[idx]    = -1.F; // reset, don't get it again
+        resVec[i]      = in[idx];
     }
 
     return resVec;
@@ -271,9 +261,9 @@ static constexpr const decltype(sysconf(0)) MAX_THREADS = 10;
 
 //
 std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderResult>>& in, const std::string& query, size_t results) {
-    const SQuery            preparedQuery{query};
+    const SQuery       preparedQuery{query};
 
-    std::vector<SScoreData> scores;
+    std::vector<float> scores;
     scores.resize(in.size());
 
     if (in.size() > 100) {
@@ -307,7 +297,7 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
     } else
         workerFn(scores, in, preparedQuery, 0, in.size());
 
-    return getBestResultsStable(scores, results);
+    return getBestResultsStable(scores, in, results);
 }
 
 // NOLINTNEXTLINE SHUT THE FUCK UP
