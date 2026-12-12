@@ -3,6 +3,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <numeric>
 #include <thread>
 
 #include <unistd.h>
@@ -231,27 +232,19 @@ static void workerFn(std::vector<float>& scores, const std::vector<SP<IFinderRes
     }
 }
 
-static std::vector<SP<IFinderResult>> getBestResultsStable(std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, size_t n) {
+static std::vector<SP<IFinderResult>> getBestResultsStable(const std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, size_t n) {
+    const size_t        count = std::min(scores.size(), n);
+
+    std::vector<size_t> order(scores.size());
+    std::iota(order.begin(), order.end(), 0);
+
+    // highest score first, ties keep their original order
+    std::ranges::partial_sort(order, order.begin() + count, [&scores](size_t a, size_t b) { return scores[a] != scores[b] ? scores[a] > scores[b] : a < b; });
+
     std::vector<SP<IFinderResult>> resVec;
-    resVec.resize(std::min(scores.size(), n));
-
-    static auto getBestResult = [](std::vector<float>& scores) -> size_t {
-        size_t result    = 0;
-        float  bestScore = -1.F;
-        for (size_t i = 0; i < scores.size(); ++i) {
-            if (scores[i] > bestScore && scores[i] >= 0.F) {
-                bestScore = scores[i];
-                result    = i;
-            }
-        }
-
-        return result;
-    };
-
-    for (size_t i = 0; i < std::min(scores.size(), n); ++i) {
-        const auto idx = getBestResult(scores);
-        scores[idx]    = -1.F; // reset, don't get it again
-        resVec[i]      = in[idx];
+    resVec.reserve(count);
+    for (size_t i = 0; i < count; ++i) {
+        resVec.emplace_back(in[order[i]]);
     }
 
     return resVec;
