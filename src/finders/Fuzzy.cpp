@@ -175,9 +175,7 @@ struct SQuery {
 };
 
 // cTok is a scratch buffer, reused between calls to avoid allocations
-static float scoreCandidate(const SQuery& query, std::string_view cand, float freq, std::vector<std::string_view>& cTok) {
-    const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, freq)));
-
+static float scoreCandidate(const SQuery& query, std::string_view cand, float popFactor, std::vector<std::string_view>& cTok) {
     // exact matches occupy a reserved band above any achievable fuzzy score, so a popular
     // partial match can never outrank them; popularity only orders matches within a band
     if (query.trimmed == trim(cand))
@@ -227,11 +225,13 @@ static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFind
     std::vector<std::string_view> cTok;
 
     for (size_t i = start; i < end; ++i) {
-        auto& ref = scores[i];
+        auto&       ref = scores[i];
 
-        float bestScore = 0.F;
+        const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, sc<float>(in[i]->frequency()))));
+
+        float       bestScore = 0.F;
         for (auto const& candidate : in[i]->fuzzables()) {
-            auto score = scoreCandidate(query, candidate, in[i]->frequency(), cTok);
+            auto score = scoreCandidate(query, candidate, popFactor, cTok);
             bestScore  = std::max(score, bestScore);
         }
         ref.score = bestScore;
