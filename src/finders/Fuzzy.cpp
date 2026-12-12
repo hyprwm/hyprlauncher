@@ -302,7 +302,7 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
     std::ranges::transform(queryLowerTrim, queryLowerTrim.begin(), ::tolower);
     queryLowerTrim = trim(queryLowerTrim);
 
-    auto                    qTokens = CVarListView(query, tokenBreak) | std::ranges::to<std::vector>();
+    auto                    qTokens = CVarListView(queryLowerTrim, tokenBreak) | std::ranges::to<std::vector>();
 
     std::vector<SScoreData> scores;
     scores.resize(in.size());
