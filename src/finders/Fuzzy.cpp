@@ -98,7 +98,7 @@ constexpr float NO_SALIENT_PENALTY = 0.01F;
 constexpr float EXACT_MATCH_SCORE  = 2.0F;
 
 //
-static float tokenBestMatch(std::string_view qt, std::string_view lastQ, const std::vector<std::string_view>& cTok) {
+static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<std::string_view>& cTok) {
     if (qt.empty())
         return 0.F;
 
@@ -112,7 +112,7 @@ static float tokenBestMatch(std::string_view qt, std::string_view lastQ, const s
         // strong prefix match - especially important for the last token (partial typing)
         if (ct.starts_with(qt)) {
             hasExplicitMatch = true;
-            if (!lastQ.empty() && qt == lastQ) {
+            if (isLast) {
                 // last token prefix match - user is still typing
                 best = std::max(best, 0.95F);
             } else
@@ -187,12 +187,10 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float po
     if (query.tokens.empty() || cTok.empty())
         return 0.F;
 
-    std::string_view lastQ = query.tokens.back();
-
-    float            sum          = 0.F;
-    float            salientMatch = 0.F;
+    float sum          = 0.F;
+    float salientMatch = 0.F;
     for (size_t i = 0; i < query.tokens.size(); ++i) {
-        const float match = tokenBestMatch(query.tokens[i], lastQ, cTok);
+        const float match = tokenBestMatch(query.tokens[i], i == query.tokens.size() - 1, cTok);
 
         // if ANY token matches poorly, penalize heavily
         if (match < MIN_TOKEN_MATCH)
