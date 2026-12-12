@@ -1,6 +1,7 @@
 #include "Fuzzy.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <thread>
 #include <unordered_set>
@@ -134,30 +135,63 @@ static float tokenBestMatch(std::string_view qt, std::string_view lastQ, const s
     return (best - MIN_FUZZY_TO_COUNT) / (1.F - MIN_FUZZY_TO_COUNT);
 }
 
-static float scoreCandidate(std::string_view query, std::string_view cand, float freq) {
+// splits on whitespace, skipping empty tokens
+static void splitTokens(std::string_view in, std::vector<std::string_view>& out) {
+    out.clear();
+
+    size_t begin = 0;
+    for (size_t i = 0; i <= in.size(); ++i) {
+        if (i < in.size() && !std::isspace(sc<unsigned char>(in[i])))
+            continue;
+
+        if (i > begin)
+            out.emplace_back(in.substr(begin, i - begin));
+
+        begin = i + 1;
+    }
+}
+
+// query data shared by all candidates. Views point into lower, so this can't be copied or moved.
+struct SQuery {
+    explicit SQuery(const std::string& query) : lower(query), rawSize(query.size()) {
+        std::ranges::transform(lower, lower.begin(), ::tolower);
+        trimmed = trim(std::string_view{lower});
+        splitTokens(lower, tokens);
+
+        // pick salient token as longest
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            if (tokens[i].size() > tokens[salientIdx].size())
+                salientIdx = i;
+        }
+    }
+
+    SQuery(const SQuery&)                                  = delete;
+    SQuery&                       operator=(const SQuery&) = delete;
+
+    std::string                   lower;
+    std::string_view              trimmed;
+    std::vector<std::string_view> tokens;
+    size_t                        rawSize    = 0;
+    size_t                        salientIdx = 0;
+};
+
+static float scoreCandidate(const SQuery& query, std::string_view cand, float freq) {
     const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, freq)));
 
     // exact matches occupy a reserved band above any achievable fuzzy score, so a popular
     // partial match can never outrank them; popularity only orders matches within a band
-    std::string queryLower{query};
-    std::ranges::transform(queryLower, queryLower.begin(), ::tolower);
-    if (trim(queryLower) == trim(std::string{cand}))
+    if (query.trimmed == trim(std::string{cand}))
         return EXACT_MATCH_SCORE + popFactor;
 
-    CVarList2                     qTokens(std::string{queryLower}, 0, 's', true, false);
     CVarList2                     cTokens(std::string{cand}, 0, 's', true, false);
 
-    std::vector<std::string_view> qTok, cTok;
-    qTok.reserve(qTokens.size());
+    std::vector<std::string_view> cTok;
     cTok.reserve(cTokens.size());
-    for (const auto& q : qTokens) {
-        qTok.emplace_back(q);
-    }
     for (const auto& c : cTokens) {
         cTok.emplace_back(c);
     }
 
-    if (qTok.empty() || cTok.empty())
+    if (query.tokens.empty() || cTok.empty())
         return 0.F;
 
     std::unordered_set<std::string_view> cset;
@@ -166,18 +200,12 @@ static float scoreCandidate(std::string_view query, std::string_view cand, float
         cset.insert(t);
     }
 
-    std::string_view lastQ = qTok.back();
+    std::string_view lastQ   = query.tokens.back();
+    std::string_view salient = query.tokens[query.salientIdx];
 
-    // pick salient token as longest
-    std::string_view salient = qTok[0];
-    for (auto t : qTok) {
-        if (t.size() > salient.size())
-            salient = t;
-    }
-
-    float sum      = 0.F;
-    float minMatch = 1.F;
-    for (auto qt : qTok) {
+    float            sum      = 0.F;
+    float            minMatch = 1.F;
+    for (auto qt : query.tokens) {
         float match = tokenBestMatch(qt, lastQ, cset, cTok);
         sum += match;
         minMatch = std::min(minMatch, match);
@@ -187,14 +215,14 @@ static float scoreCandidate(std::string_view query, std::string_view cand, float
     if (minMatch < MIN_TOKEN_MATCH)
         return 0.F;
 
-    float base = sum / sc<float>(qTok.size()); // normalize it
+    float base = sum / sc<float>(query.tokens.size()); // normalize it
 
     // if salient token doesn't match strongly, kill the score
     float salientMatch = tokenBestMatch(salient, lastQ, cset, cTok);
     if (salientMatch < MIN_SALIENT_MATCH)
         base *= NO_SALIENT_PENALTY;
 
-    float lenDiff   = float(std::abs(int(query.size()) - int(cand.size())));
+    float lenDiff   = float(std::abs(int(query.rawSize) - int(cand.size())));
     float lenFactor = std::exp(-lenDiff / 25.f);
 
     return base * lenFactor * popFactor;
@@ -206,7 +234,7 @@ struct SScoreData {
     size_t            idx = 0;
 };
 
-static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFinderResult>>& in, const std::string& query, size_t start, size_t end) {
+static void workerFn(std::vector<SScoreData>& scores, const std::vector<SP<IFinderResult>>& in, const SQuery& query, size_t start, size_t end) {
     for (size_t i = start; i < end; ++i) {
         auto& ref = scores[i];
 
@@ -252,6 +280,8 @@ static constexpr const decltype(sysconf(0)) MAX_THREADS = 10;
 
 //
 std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderResult>>& in, const std::string& query, size_t results) {
+    const SQuery            preparedQuery{query};
+
     std::vector<SScoreData> scores;
     scores.resize(in.size());
 
@@ -269,10 +299,10 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
         size_t workElDone = 0, workElPerThread = in.size() / THREADS;
         for (long i = 0; i < THREADS; ++i) {
             if (i == THREADS - 1) {
-                workerThreads[i] = std::thread([&, begin = workElDone] { workerFn(scores, in, query, begin, in.size()); });
+                workerThreads[i] = std::thread([&, begin = workElDone] { workerFn(scores, in, preparedQuery, begin, in.size()); });
                 break;
             }
-            workerThreads[i] = std::thread([&, begin = workElDone, end = workElDone + workElPerThread] { workerFn(scores, in, query, begin, end); });
+            workerThreads[i] = std::thread([&, begin = workElDone, end = workElDone + workElPerThread] { workerFn(scores, in, preparedQuery, begin, end); });
 
             workElDone += workElPerThread;
         }
@@ -284,7 +314,7 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
 
         workerThreads.clear();
     } else
-        workerFn(scores, in, query, 0, in.size());
+        workerFn(scores, in, preparedQuery, 0, in.size());
 
     return getBestResultsStable(scores, results);
 }
