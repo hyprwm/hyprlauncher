@@ -188,25 +188,26 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float fr
     if (query.tokens.empty() || cTok.empty())
         return 0.F;
 
-    std::string_view lastQ   = query.tokens.back();
-    std::string_view salient = query.tokens[query.salientIdx];
+    std::string_view lastQ = query.tokens.back();
 
-    float            sum      = 0.F;
-    float            minMatch = 1.F;
-    for (auto qt : query.tokens) {
-        float match = tokenBestMatch(qt, lastQ, cTok);
+    float            sum          = 0.F;
+    float            salientMatch = 0.F;
+    for (size_t i = 0; i < query.tokens.size(); ++i) {
+        const float match = tokenBestMatch(query.tokens[i], lastQ, cTok);
+
+        // if ANY token matches poorly, penalize heavily
+        if (match < MIN_TOKEN_MATCH)
+            return 0.F;
+
+        if (i == query.salientIdx)
+            salientMatch = match;
+
         sum += match;
-        minMatch = std::min(minMatch, match);
     }
-
-    // if ANY token matches poorly, penalize heavily
-    if (minMatch < MIN_TOKEN_MATCH)
-        return 0.F;
 
     float base = sum / sc<float>(query.tokens.size()); // normalize it
 
     // if salient token doesn't match strongly, kill the score
-    float salientMatch = tokenBestMatch(salient, lastQ, cTok);
     if (salientMatch < MIN_SALIENT_MATCH)
         base *= NO_SALIENT_PENALTY;
 
