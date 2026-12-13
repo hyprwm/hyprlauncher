@@ -3,7 +3,6 @@
 #include <array>
 #include <cctype>
 #include <cmath>
-#include <numeric>
 #include <thread>
 
 #include <unistd.h>
@@ -289,11 +288,24 @@ static void workerFn(std::vector<float>& scores, const std::vector<SP<IFinderRes
 static std::vector<SP<IFinderResult>> getBestResultsStable(const std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, size_t n) {
     const size_t        count = std::min(scores.size(), n);
 
-    std::vector<size_t> order(scores.size());
-    std::iota(order.begin(), order.end(), 0);
+    std::vector<size_t> order;
+
+    // most entries don't match, only sort the ones that do
+    for (size_t i = 0; i < scores.size(); ++i) {
+        if (scores[i] > 0.F)
+            order.emplace_back(i);
+    }
 
     // highest score first, ties keep their original order
-    std::ranges::partial_sort(order, order.begin() + count, [&scores](size_t a, size_t b) { return scores[a] != scores[b] ? scores[a] > scores[b] : a < b; });
+    const size_t sorted = std::min(order.size(), count);
+    std::ranges::partial_sort(order, order.begin() + sorted, [&scores](size_t a, size_t b) { return scores[a] != scores[b] ? scores[a] > scores[b] : a < b; });
+    order.resize(sorted);
+
+    // pad with non-matching entries in their original order
+    for (size_t i = 0; i < scores.size() && order.size() < count; ++i) {
+        if (scores[i] <= 0.F)
+            order.emplace_back(i);
+    }
 
     std::vector<SP<IFinderResult>> resVec;
     resVec.reserve(count);
