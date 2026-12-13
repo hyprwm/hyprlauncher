@@ -141,14 +141,16 @@ constexpr float MIN_JW_TO_MATTER = std::min(SUBSTRING_MATCH_SCORE, MIN_FUZZY_TO_
 constexpr float JW_BOUND_EPSILON = 0.001F;
 
 //
-static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<std::string_view>& cTok) {
+static float tokenBestMatch(std::string_view qt, bool isLast, const SFuzzable& cand) {
     if (qt.empty())
         return 0.F;
 
     float best             = 0.F;
     bool  hasExplicitMatch = false; // prefix or substring match
 
-    for (auto ct : cTok) {
+    for (const auto& token : cand.tokens) {
+        const auto ct = cand.view(token);
+
         if (ct == qt)
             return 1.F;
 
@@ -166,7 +168,7 @@ static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<
         }
 
         // jaroWinkler is expensive, skip it if it can't beat what we have
-        if (jaroWinklerUpperBound(qt, ct, charMask(ct)) + JW_BOUND_EPSILON >= std::max(best, MIN_JW_TO_MATTER))
+        if (jaroWinklerUpperBound(qt, ct, token.charMask) + JW_BOUND_EPSILON >= std::max(best, MIN_JW_TO_MATTER))
             best = std::max(best, jaroWinkler(qt, ct));
     }
 
@@ -225,22 +227,19 @@ struct SQuery {
     size_t                        salientIdx = 0;
 };
 
-// cTok is a scratch buffer, reused between calls to avoid allocations
-static float scoreCandidate(const SQuery& query, std::string_view cand, float popFactor, std::vector<std::string_view>& cTok) {
+static float scoreCandidate(const SQuery& query, const SFuzzable& cand, float popFactor) {
     // exact matches occupy a reserved band above any achievable fuzzy score, so a popular
     // partial match can never outrank them; popularity only orders matches within a band
-    if (query.trimmed == trim(cand))
+    if (query.trimmed == cand.view(cand.trimmed))
         return EXACT_MATCH_SCORE + popFactor;
 
-    splitTokens(cand, cTok);
-
-    if (query.tokens.empty() || cTok.empty())
+    if (query.tokens.empty() || cand.tokens.empty())
         return 0.F;
 
     float sum          = 0.F;
     float salientMatch = 0.F;
     for (size_t i = 0; i < query.tokens.size(); ++i) {
-        const float match = tokenBestMatch(query.tokens[i], i == query.tokens.size() - 1, cTok);
+        const float match = tokenBestMatch(query.tokens[i], i == query.tokens.size() - 1, cand);
 
         // if ANY token matches poorly, penalize heavily
         if (match < MIN_TOKEN_MATCH)
@@ -258,7 +257,7 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float po
     if (salientMatch < MIN_SALIENT_MATCH)
         base *= NO_SALIENT_PENALTY;
 
-    float lenDiff   = float(std::abs(int(query.rawSize) - int(cand.size())));
+    float lenDiff   = float(std::abs(int(query.rawSize) - int(cand.str.size())));
     float lenFactor = std::exp(-lenDiff / 25.f);
 
     return base * lenFactor * popFactor;
@@ -266,14 +265,12 @@ static float scoreCandidate(const SQuery& query, std::string_view cand, float po
 
 // scores[i] is the score of in[i]
 static void workerFn(std::vector<float>& scores, const std::vector<SP<IFinderResult>>& in, const SQuery& query, size_t start, size_t end) {
-    std::vector<std::string_view> cTok;
-
     for (size_t i = start; i < end; ++i) {
         const float popFactor = 1.F + (POPULARITY_FACTOR * std::log1p(std::max(0.F, sc<float>(in[i]->frequency()))));
 
         float       bestScore = 0.F;
         for (auto const& candidate : in[i]->fuzzables()) {
-            auto score = scoreCandidate(query, candidate, popFactor, cTok);
+            auto score = scoreCandidate(query, candidate, popFactor);
             bestScore  = std::max(score, bestScore);
         }
         scores[i] = bestScore;
@@ -341,19 +338,36 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
     return getBestResultsStable(scores, in, results);
 }
 
+// sub has to be a view into str
+static SFuzzable::SRange makeRange(std::string_view str, std::string_view sub) {
+    return {.begin = sc<uint32_t>(sub.data() - str.data()), .length = sc<uint32_t>(sub.size()), .charMask = charMask(sub)};
+}
+
 // NOLINTNEXTLINE SHUT THE FUCK UP
-std::vector<std::string> Fuzzy::createFuzzableStrings(std::vector<std::string_view>&& strings, bool toLowercase) {
-    std::vector<std::string> fuzzables{};
+std::vector<SFuzzable> Fuzzy::createFuzzableStrings(std::vector<std::string_view>&& strings, bool toLowercase) {
+    std::vector<SFuzzable> fuzzables{};
     fuzzables.reserve(strings.size());
 
+    std::vector<std::string_view> tokens;
+
     for (auto&& sv : strings) {
-        std::string fuzzable;
-        fuzzable.resize(sv.size());
+        SFuzzable fuzzable;
+        fuzzable.str.resize(sv.size());
 
         if (toLowercase)
-            std::ranges::transform(sv, fuzzable.begin(), ::tolower);
+            std::ranges::transform(sv, fuzzable.str.begin(), ::tolower);
         else
-            fuzzable.assign(sv);
+            fuzzable.str.assign(sv);
+
+        // split once here, so queries don't have to
+        const std::string_view str = fuzzable.str;
+        fuzzable.trimmed           = makeRange(str, trim(str));
+
+        splitTokens(str, tokens);
+        fuzzable.tokens.reserve(tokens.size());
+        for (const auto& t : tokens) {
+            fuzzable.tokens.emplace_back(makeRange(str, t));
+        }
 
         fuzzables.emplace_back(std::move(fuzzable));
     }

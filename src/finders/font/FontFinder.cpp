@@ -14,7 +14,7 @@ class CFontEntry : public IFinderResult {
     CFontEntry()          = default;
     virtual ~CFontEntry() = default;
 
-    virtual const std::vector<std::string>& fuzzables() {
+    virtual const std::vector<SFuzzable>& fuzzables() {
         return m_fuzzables;
     }
 
@@ -33,8 +33,8 @@ class CFontEntry : public IFinderResult {
         proc.runAsync();
     }
 
-    std::string              m_font;
-    std::vector<std::string> m_fuzzables;
+    std::string            m_font;
+    std::vector<SFuzzable> m_fuzzables;
 };
 
 CFontFinder::CFontFinder() : m_valid(FcInit()) {

@@ -17,7 +17,7 @@ class CUnicodeEntry : public IFinderResult {
     CUnicodeEntry()          = default;
     virtual ~CUnicodeEntry() = default;
 
-    virtual const std::vector<std::string>& fuzzables() {
+    virtual const std::vector<SFuzzable>& fuzzables() {
         return m_fuzzables;
     }
 
@@ -43,10 +43,10 @@ class CUnicodeEntry : public IFinderResult {
         proc.runAsync();
     }
 
-    std::string              m_name, m_unicode;
-    std::vector<std::string> m_fuzzables;
+    std::string            m_name, m_unicode;
+    std::vector<SFuzzable> m_fuzzables;
 
-    uint32_t                 m_frequency = 0;
+    uint32_t               m_frequency = 0;
 };
 
 static bool isSurrogate(UChar32 cp) {

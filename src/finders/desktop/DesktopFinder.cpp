@@ -40,7 +40,7 @@ class CDesktopEntry : public IFinderResult {
     CDesktopEntry()          = default;
     virtual ~CDesktopEntry() = default;
 
-    virtual const std::vector<std::string>& fuzzables() {
+    virtual const std::vector<SFuzzable>& fuzzables() {
         return m_fuzzables;
     }
 
@@ -88,11 +88,11 @@ class CDesktopEntry : public IFinderResult {
         proc.runAsync();
     }
 
-    std::string              m_name, m_exec, m_execPath, m_icon, m_stem;
-    std::vector<std::string> m_fuzzables;
-    bool                     m_terminal = false;
+    std::string            m_name, m_exec, m_execPath, m_icon, m_stem;
+    std::vector<SFuzzable> m_fuzzables;
+    bool                   m_terminal = false;
 
-    uint32_t                 m_frequency = 0;
+    uint32_t               m_frequency = 0;
 };
 
 static std::filesystem::path resolvePath(const std::string& p) {
