@@ -141,7 +141,7 @@ constexpr float MIN_JW_TO_MATTER = std::min(SUBSTRING_MATCH_SCORE, MIN_FUZZY_TO_
 constexpr float JW_BOUND_EPSILON = 0.001F;
 
 //
-static float tokenBestMatch(std::string_view qt, bool isLast, const SFuzzable& cand) {
+static float tokenBestMatch(std::string_view qt, uint64_t qtMask, bool isLast, const SFuzzable& cand) {
     if (qt.empty())
         return 0.F;
 
@@ -151,20 +151,23 @@ static float tokenBestMatch(std::string_view qt, bool isLast, const SFuzzable& c
     for (const auto& token : cand.tokens) {
         const auto ct = cand.view(token);
 
-        if (ct == qt)
-            return 1.F;
+        // ct can only be, start with or contain qt if it has all of its chars
+        if ((qtMask & ~token.charMask) == 0) {
+            if (ct == qt)
+                return 1.F;
 
-        // strong prefix match - especially important for the last token (partial typing)
-        if (ct.starts_with(qt)) {
-            hasExplicitMatch = true;
-            if (isLast) {
-                // last token prefix match - user is still typing
-                best = std::max(best, 0.95F);
-            } else
-                best = std::max(best, 0.98F);
-        } else if (ct.contains(qt)) {
-            hasExplicitMatch = true;
-            best             = std::max(best, SUBSTRING_MATCH_SCORE);
+            // strong prefix match - especially important for the last token (partial typing)
+            if (ct.starts_with(qt)) {
+                hasExplicitMatch = true;
+                if (isLast) {
+                    // last token prefix match - user is still typing
+                    best = std::max(best, 0.95F);
+                } else
+                    best = std::max(best, 0.98F);
+            } else if (ct.contains(qt)) {
+                hasExplicitMatch = true;
+                best             = std::max(best, SUBSTRING_MATCH_SCORE);
+            }
         }
 
         // jaroWinkler is expensive, skip it if it can't beat what we have
@@ -210,6 +213,11 @@ struct SQuery {
         trimmed = trim(std::string_view{lower});
         splitTokens(lower, tokens);
 
+        tokenMasks.reserve(tokens.size());
+        for (const auto& t : tokens) {
+            tokenMasks.emplace_back(charMask(t));
+        }
+
         // pick salient token as longest
         for (size_t i = 0; i < tokens.size(); ++i) {
             if (tokens[i].size() > tokens[salientIdx].size())
@@ -223,6 +231,7 @@ struct SQuery {
     std::string                   lower;
     std::string_view              trimmed;
     std::vector<std::string_view> tokens;
+    std::vector<uint64_t>         tokenMasks;
     size_t                        rawSize    = 0;
     size_t                        salientIdx = 0;
 };
@@ -239,7 +248,7 @@ static float scoreCandidate(const SQuery& query, const SFuzzable& cand, float po
     float sum          = 0.F;
     float salientMatch = 0.F;
     for (size_t i = 0; i < query.tokens.size(); ++i) {
-        const float match = tokenBestMatch(query.tokens[i], i == query.tokens.size() - 1, cand);
+        const float match = tokenBestMatch(query.tokens[i], query.tokenMasks[i], i == query.tokens.size() - 1, cand);
 
         // if ANY token matches poorly, penalize heavily
         if (match < MIN_TOKEN_MATCH)
