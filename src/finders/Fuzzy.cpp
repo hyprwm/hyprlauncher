@@ -255,6 +255,9 @@ static std::vector<SP<IFinderResult>> getBestResultsStable(const std::vector<flo
 
 static constexpr const decltype(sysconf(0)) MAX_THREADS = 10;
 
+// spawning a thread costs about as much as scoring this many entries, so don't bother with less
+static constexpr const decltype(sysconf(0)) MIN_ENTRIES_PER_THREAD = 500;
+
 //
 std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderResult>>& in, const std::string& query, size_t results) {
     const SQuery       preparedQuery{query};
@@ -262,15 +265,12 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
     std::vector<float> scores;
     scores.resize(in.size());
 
-    if (in.size() > 100) {
-        // If we have more than 100 elements, we can run this in threads.
-        // For smaller sets this doesn't make much sense
-        // Value 100 was picked because I felt like it's a good one™.
-        auto THREADS = sysconf(_SC_NPROCESSORS_ONLN);
-        if (THREADS < 1)
-            THREADS = 8;
-        THREADS = std::min(THREADS, MAX_THREADS);
+    auto THREADS = sysconf(_SC_NPROCESSORS_ONLN);
+    if (THREADS < 1)
+        THREADS = 8;
+    THREADS = std::min({THREADS, MAX_THREADS, sc<decltype(THREADS)>(in.size()) / MIN_ENTRIES_PER_THREAD});
 
+    if (THREADS > 1) {
         std::vector<std::thread> workerThreads;
         workerThreads.resize(THREADS);
         size_t workElDone = 0, workElPerThread = in.size() / THREADS;
