@@ -3,6 +3,9 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
 #include <thread>
 
 #include <unistd.h>
@@ -316,10 +319,77 @@ static std::vector<SP<IFinderResult>> getBestResultsStable(const std::vector<flo
     return resVec;
 }
 
+// persistent worker threads, spawning new ones for every query is expensive. Never destroyed, the threads just park.
+class CWorkerPool {
+  public:
+    explicit CWorkerPool(size_t threads) {
+        for (size_t i = 0; i < threads; ++i) {
+            m_threads.emplace_back([this, i] { workerLoop(i); });
+        }
+    }
+
+    // runs job(0) ... job(jobs - 1) on the workers and waits for all of them. jobs can't exceed the thread count.
+    void run(size_t jobs, const std::function<void(size_t)>& job) {
+        std::lock_guard  runLock(m_runMutex);
+        std::unique_lock lock(m_mutex);
+
+        m_job     = &job;
+        m_jobs    = jobs;
+        m_pending = jobs;
+        ++m_generation;
+
+        m_wakeCV.notify_all();
+        m_doneCV.wait(lock, [this] { return m_pending == 0; });
+
+        m_job = nullptr;
+    }
+
+  private:
+    void workerLoop(size_t idx) {
+        uint64_t         seenGeneration = 0;
+        std::unique_lock lock(m_mutex);
+
+        while (true) {
+            m_wakeCV.wait(lock, [&] { return m_generation != seenGeneration; });
+
+            seenGeneration = m_generation;
+
+            if (idx >= m_jobs)
+                continue;
+
+            const auto* job = m_job;
+
+            lock.unlock();
+            (*job)(idx);
+            lock.lock();
+
+            if (--m_pending == 0)
+                m_doneCV.notify_one();
+        }
+    }
+
+    std::vector<std::thread>           m_threads;
+    std::mutex                         m_runMutex, m_mutex;
+    std::condition_variable            m_wakeCV, m_doneCV;
+    const std::function<void(size_t)>* m_job        = nullptr;
+    size_t                             m_jobs       = 0;
+    size_t                             m_pending    = 0;
+    uint64_t                           m_generation = 0;
+};
+
 static constexpr const decltype(sysconf(0)) MAX_THREADS = 10;
 
-// spawning a thread costs about as much as scoring this many entries, so don't bother with less
-static constexpr const decltype(sysconf(0)) MIN_ENTRIES_PER_THREAD = 500;
+// handing work to a thread costs about as much as scoring this many entries, so don't bother with less
+static constexpr const decltype(sysconf(0)) MIN_ENTRIES_PER_THREAD = 125;
+
+// cpu count, capped at MAX_THREADS
+static decltype(sysconf(0)) maxThreads() {
+    auto threads = sysconf(_SC_NPROCESSORS_ONLN);
+    if (threads < 1)
+        threads = 8;
+
+    return std::min(threads, MAX_THREADS);
+}
 
 //
 std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderResult>>& in, const std::string& query, size_t results) {
@@ -328,31 +398,19 @@ std::vector<SP<IFinderResult>> Fuzzy::getNResults(const std::vector<SP<IFinderRe
     std::vector<float> scores;
     scores.resize(in.size());
 
-    auto THREADS = sysconf(_SC_NPROCESSORS_ONLN);
-    if (THREADS < 1)
-        THREADS = 8;
-    THREADS = std::min({THREADS, MAX_THREADS, sc<decltype(THREADS)>(in.size()) / MIN_ENTRIES_PER_THREAD});
+    static const auto MAX     = maxThreads();
+    const auto        THREADS = std::min(MAX, sc<decltype(MAX)>(in.size()) / MIN_ENTRIES_PER_THREAD);
 
     if (THREADS > 1) {
-        std::vector<std::thread> workerThreads;
-        workerThreads.resize(THREADS);
-        size_t workElDone = 0, workElPerThread = in.size() / THREADS;
-        for (long i = 0; i < THREADS; ++i) {
-            if (i == THREADS - 1) {
-                workerThreads[i] = std::thread([&, begin = workElDone] { workerFn(scores, in, preparedQuery, begin, in.size()); });
-                break;
-            }
-            workerThreads[i] = std::thread([&, begin = workElDone, end = workElDone + workElPerThread] { workerFn(scores, in, preparedQuery, begin, end); });
+        // leaked on purpose, so exiting mid-query can't destroy it under the query thread
+        static auto* const pool = new CWorkerPool(MAX);
 
-            workElDone += workElPerThread;
-        }
-
-        for (auto& t : workerThreads) {
-            if (t.joinable())
-                t.join();
-        }
-
-        workerThreads.clear();
+        const size_t       perThread = in.size() / THREADS;
+        pool->run(THREADS, [&](size_t i) {
+            const size_t begin = i * perThread;
+            const size_t end   = i == sc<size_t>(THREADS - 1) ? in.size() : begin + perThread;
+            workerFn(scores, in, preparedQuery, begin, end);
+        });
     } else
         workerFn(scores, in, preparedQuery, 0, in.size());
 
