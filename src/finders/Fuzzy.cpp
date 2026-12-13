@@ -12,6 +12,20 @@
 
 using namespace Hyprutils::String;
 
+// common prefix length for the winkler bonus, capped at 4
+static size_t winklerPrefix(std::string_view query, std::string_view test) {
+    size_t prefixLen = 0;
+    size_t maxPrefix = std::min({query.length(), test.length(), sc<size_t>(4)});
+    for (size_t i = 0; i < maxPrefix; ++i) {
+        if (query[i] == test[i])
+            ++prefixLen;
+        else
+            break;
+    }
+
+    return prefixLen;
+}
+
 static float jaroWinkler(const std::string_view& query, const std::string_view& test) {
     const auto LENGTH_A = query.length();
     const auto LENGTH_B = test.length();
@@ -77,25 +91,54 @@ static float jaroWinkler(const std::string_view& query, const std::string_view& 
     float jaro = (sc<float>(matches) / LENGTH_A + sc<float>(matches) / LENGTH_B + (matches - t) / sc<float>(matches)) / 3.F;
 
     // winkler prefix bonus
-    size_t prefixLen = 0;
-    size_t maxPrefix = std::min({LENGTH_A, LENGTH_B, sc<size_t>(4)});
-    for (size_t i = 0; i < maxPrefix; ++i) {
-        if (query[i] == test[i])
-            ++prefixLen;
-        else
-            break;
+    return jaro + (winklerPrefix(query, test) * 0.1F * (1.0F - jaro));
+}
+
+// a cheap set of the bytes in str. Collisions only make it less precise.
+static uint64_t charMask(std::string_view str) {
+    uint64_t mask = 0;
+    for (const char c : str) {
+        mask |= 1ULL << (c & 63);
     }
 
-    return jaro + (prefixLen * 0.1F * (1.0F - jaro));
+    return mask;
+}
+
+// cheap upper bound of jaroWinkler(query, test), used to skip it when it can't matter
+static float jaroWinklerUpperBound(std::string_view query, std::string_view test, uint64_t testMask) {
+    // every match needs its char to be somewhere in test, and test chars can only match once
+    size_t matches = 0;
+    for (const char c : query) {
+        if (testMask & (1ULL << (c & 63)))
+            ++matches;
+    }
+
+    matches = std::min(matches, test.length());
+
+    if (!matches)
+        return 0.F;
+
+    // same as jaroWinkler, assuming no transpositions
+    const float jaro = (sc<float>(matches) / query.length() + sc<float>(matches) / test.length() + 1.F) / 3.F;
+
+    return jaro + (winklerPrefix(query, test) * 0.1F * (1.0F - jaro));
 }
 
 //
-constexpr float MIN_FUZZY_TO_COUNT = 0.75F;
-constexpr float MIN_SALIENT_MATCH  = 0.3F;
-constexpr float MIN_TOKEN_MATCH    = 0.15F;
-constexpr float POPULARITY_FACTOR  = 0.08F;
-constexpr float NO_SALIENT_PENALTY = 0.01F;
-constexpr float EXACT_MATCH_SCORE  = 2.0F;
+constexpr float MIN_FUZZY_TO_COUNT    = 0.75F;
+constexpr float MIN_SALIENT_MATCH     = 0.3F;
+constexpr float MIN_TOKEN_MATCH       = 0.15F;
+constexpr float POPULARITY_FACTOR     = 0.08F;
+constexpr float NO_SALIENT_PENALTY    = 0.01F;
+constexpr float EXACT_MATCH_SCORE     = 2.0F;
+constexpr float SUBSTRING_MATCH_SCORE = 0.7F;
+
+// a jaroWinkler score below this can't change a token's match: it loses to any substring
+// match, and pure fuzzy matches below MIN_FUZZY_TO_COUNT count as no match
+constexpr float MIN_JW_TO_MATTER = std::min(SUBSTRING_MATCH_SCORE, MIN_FUZZY_TO_COUNT);
+
+// covers float rounding in jaroWinklerUpperBound
+constexpr float JW_BOUND_EPSILON = 0.001F;
 
 //
 static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<std::string_view>& cTok) {
@@ -119,10 +162,12 @@ static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<
                 best = std::max(best, 0.98F);
         } else if (ct.contains(qt)) {
             hasExplicitMatch = true;
-            best             = std::max(best, 0.7F);
+            best             = std::max(best, SUBSTRING_MATCH_SCORE);
         }
 
-        best = std::max(best, jaroWinkler(qt, ct));
+        // jaroWinkler is expensive, skip it if it can't beat what we have
+        if (jaroWinklerUpperBound(qt, ct, charMask(ct)) + JW_BOUND_EPSILON >= std::max(best, MIN_JW_TO_MATTER))
+            best = std::max(best, jaroWinkler(qt, ct));
     }
 
     // if we have an explicit match (prefix/substring), return the score directly
