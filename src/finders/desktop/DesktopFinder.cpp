@@ -226,6 +226,8 @@ void CDesktopFinder::onInotifyEvent() {
 }
 
 void CDesktopFinder::recache() {
+    std::lock_guard lock(m_mutex);
+
     m_desktopEntryPaths.clear();
     m_desktopEntryCache.clear();
     m_desktopEntryCacheGeneric.clear();
@@ -419,6 +421,7 @@ void CDesktopFinder::cacheEntry(const std::filesystem::path& path) {
 std::vector<SFinderResult> CDesktopFinder::getResultsForQuery(const std::string& query) {
     static auto                PICONSENABLED = Hyprlang::CSimpleConfigValue<Hyprlang::INT>(g_configManager->m_config.get(), "finders:desktop_icons");
 
+    std::lock_guard            lock(m_mutex);
     std::vector<SFinderResult> results;
 
     if (query.empty()) {

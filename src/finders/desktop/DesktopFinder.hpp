@@ -4,6 +4,7 @@
 
 #include <hyprutils/os/FileDescriptor.hpp>
 #include <filesystem>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -23,6 +24,8 @@ class CDesktopFinder : public IFinder {
     void                               onInotifyEvent();
 
   private:
+    // guards the entry caches, recache() runs on the main thread while queries run on the query thread
+    std::mutex                                               m_mutex;
     std::vector<SP<CDesktopEntry>>                           m_desktopEntryCache;
     std::vector<SP<IFinderResult>>                           m_desktopEntryCacheGeneric;
 
