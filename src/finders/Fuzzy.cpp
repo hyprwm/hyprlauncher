@@ -135,13 +135,18 @@ static float tokenBestMatch(std::string_view qt, bool isLast, const std::vector<
     return (best - MIN_FUZZY_TO_COUNT) / (1.F - MIN_FUZZY_TO_COUNT);
 }
 
+// std::isspace is a libc call, which is too slow for the hot path
+static bool isWhitespace(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
+}
+
 // splits on whitespace, skipping empty tokens
 static void splitTokens(std::string_view in, std::vector<std::string_view>& out) {
     out.clear();
 
     size_t begin = 0;
     for (size_t i = 0; i <= in.size(); ++i) {
-        if (i < in.size() && !std::isspace(sc<unsigned char>(in[i])))
+        if (i < in.size() && !isWhitespace(in[i]))
             continue;
 
         if (i > begin)
