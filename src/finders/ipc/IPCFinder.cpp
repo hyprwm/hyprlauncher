@@ -20,7 +20,7 @@ class CIPCEntry : public IFinderResult {
     CIPCEntry()          = default;
     virtual ~CIPCEntry() = default;
 
-    virtual const std::vector<std::string>& fuzzables() {
+    virtual const std::vector<SFuzzable>& fuzzables() {
         return m_fuzzables;
     }
 
@@ -40,8 +40,8 @@ class CIPCEntry : public IFinderResult {
         Debug::log(TRACE, "Selected {}", m_entry);
     }
 
-    std::string              m_entry;
-    std::vector<std::string> m_fuzzables;
+    std::string            m_entry;
+    std::vector<SFuzzable> m_fuzzables;
 };
 
 CIPCFinder::CIPCFinder() = default;

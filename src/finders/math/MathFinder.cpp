@@ -13,7 +13,7 @@ class CMathEntry : public IFinderResult {
     CMathEntry()          = default;
     virtual ~CMathEntry() = default;
 
-    virtual const std::vector<std::string>& fuzzables() {
+    virtual const std::vector<SFuzzable>& fuzzables() {
         return m_fuzzables;
     }
 
@@ -32,8 +32,8 @@ class CMathEntry : public IFinderResult {
         proc.runAsync();
     }
 
-    std::string              m_expr, m_result;
-    std::vector<std::string> m_fuzzables;
+    std::string            m_expr, m_result;
+    std::vector<SFuzzable> m_fuzzables;
 };
 
 CMathFinder::CMathFinder() = default;
